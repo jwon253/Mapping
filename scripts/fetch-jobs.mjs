@@ -26,18 +26,23 @@ const PLACEHOLDER = /expressions? of interest|share your details|register your i
 // ---------- helpers ----------
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// A site that stops responding gives up after this long (including reading the
+// response), so one stuck site can't hang the whole weekly run.
+const REQUEST_TIMEOUT_MS = 30000;
+
 // opts.retryWaits = how long to wait (ms) before each retry after a 429.
 async function get(url, opts = {}) {
   const { retryWaits = [15000, 15000], ...fetchOpts } = opts;
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(url, {
       ...fetchOpts,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: { "User-Agent": UA, Accept: "application/json, text/html, application/xml", ...(fetchOpts.headers || {}) }
     });
-    // 429 = "too many requests": wait (as long as the site asks, if it says) and try again.
+    // 429 = "too many requests": wait (as long as the site asks, up to 2 min) and try again.
     if (res.status === 429 && attempt < retryWaits.length) {
-      const asked = parseInt(res.headers.get("retry-after") || "", 10) * 1000;
-      const wait = Math.max(retryWaits[attempt], asked || 0);
+      const asked = Math.min(parseInt(res.headers.get("retry-after") || "", 10) * 1000 || 0, 120000);
+      const wait = Math.max(retryWaits[attempt], asked);
       console.log(`  … ${new URL(url).host} says too many requests, waiting ${Math.round(wait / 1000)}s`);
       await sleep(wait);
       continue;
@@ -448,6 +453,8 @@ for (const [name, src] of Object.entries(SOURCES)) {
     if (previous[name]) results[name] = previous[name];
     continue;
   }
+  const started = Date.now();
+  const took = () => `[${Math.round((Date.now() - started) / 1000)}s]`;
   try {
     const all = await readers[src.reader](src);
     if (!Array.isArray(all)) throw new Error("reader did not return a list");
@@ -456,14 +463,14 @@ for (const [name, src] of Object.entries(SOURCES)) {
       .sort((a, b) => (b.posted || "").localeCompare(a.posted || "") || a.title.localeCompare(b.title));
     results[name] = { count: roles.length, area: src.area, careers: src.careers, updated: today, roles };
     const skipped = all.length - roles.length;
-    console.log(`✔ ${name.padEnd(18)} ${String(roles.length).padStart(3)} roles${skipped ? `  (${skipped} placeholder skipped)` : ""}`);
+    console.log(`✔ ${name.padEnd(18)} ${String(roles.length).padStart(3)} roles ${took()}${skipped ? `  (${skipped} placeholder skipped)` : ""}`);
   } catch (e) {
     failed++;
     if (previous[name]) {
       results[name] = previous[name]; // keep last good data (with its old date)
-      console.log(`✘ ${name.padEnd(18)} ${e.message} — kept previous (${previous[name].count} on ${previous[name].updated})`);
+      console.log(`✘ ${name.padEnd(18)} ${took()} ${e.message} — kept previous (${previous[name].count} on ${previous[name].updated})`);
     } else {
-      console.log(`✘ ${name.padEnd(18)} ${e.message}`);
+      console.log(`✘ ${name.padEnd(18)} ${took()} ${e.message}`);
     }
   }
   await sleep(1500); // be gentle between sites
